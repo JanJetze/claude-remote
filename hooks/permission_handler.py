@@ -93,7 +93,16 @@ def poll_for_reply(config, since, timeout=300, interval=2):
     return None
 
 
+def is_enabled_for_project():
+    """Check if ntfy is enabled for the current project (.claude/ntfy-enabled)."""
+    flag = pathlib.Path.cwd() / ".claude" / "ntfy-enabled"
+    return flag.exists()
+
+
 def main():
+    if not is_enabled_for_project():
+        sys.exit(0)
+
     config = load_config()
     if not config or not config.get("enabled", True):
         sys.exit(0)
