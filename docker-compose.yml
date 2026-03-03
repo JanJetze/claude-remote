@@ -1,0 +1,24 @@
+services:
+  server:
+    build: .
+    depends_on:
+      - ntfy
+    ports:
+      - "${SERVER_PORT:-7778}:7778"
+    volumes:
+      - ~/.config/claude-remote:/root/.config/claude-remote:ro
+    environment:
+      - LAN_IP=${LAN_IP:-}
+    restart: unless-stopped
+
+  ntfy:
+    image: binwiederhier/ntfy
+    command: serve
+    ports:
+      - "${NTFY_PORT:-2586}:80"
+    volumes:
+      - ntfy-cache:/var/cache/ntfy
+    restart: unless-stopped
+
+volumes:
+  ntfy-cache:

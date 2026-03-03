@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Claude Remote</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@4.19.0/css/xterm.css">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; background: #0d1117; }
+  body { display: flex; flex-direction: column; }
+
+  #top-bar {
+    display: flex;
+    padding: 0.5rem 0.75rem;
+    background: #161b22;
+    border-bottom: 1px solid #30363d;
+    align-items: center;
+    min-height: 48px;
+    flex-shrink: 0;
+    justify-content: space-between;
+  }
+
+  .bar-wrapper { position: relative; }
+
+  .bar-btn {
+    background: #30363d;
+    color: #e6edf3;
+    border: 1px solid #484f58;
+    border-radius: 6px;
+    padding: 0.4rem 1rem;
+    font-size: 0.9rem;
+    font-family: -apple-system, sans-serif;
+    cursor: pointer;
+    white-space: nowrap;
+    -webkit-tap-highlight-color: transparent;
+    min-height: 36px;
+  }
+
+  #sessions-btn {
+    width: 160px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  #sessions-btn .btn-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 1;
+    text-align: left;
+  }
+  #sessions-btn .btn-chevron {
+    flex-shrink: 0;
+  }
+
+  .dropdown {
+    display: none;
+    position: absolute;
+    top: calc(100% + 0.4rem);
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    padding: 0.4rem;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+    z-index: 100;
+    min-width: 160px;
+  }
+  .dropdown.open { display: flex; flex-direction: column; }
+
+  /* Sessions dropdown — left-aligned */
+  #sessions-dropdown { left: 0; gap: 0.25rem; max-height: 60vh; overflow-y: auto; }
+
+  .session-item {
+    background: none;
+    color: #e6edf3;
+    border: none;
+    border-radius: 6px;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.9rem;
+    font-family: -apple-system, sans-serif;
+    cursor: pointer;
+    text-align: left;
+    white-space: nowrap;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .session-item:hover { background: #30363d; }
+  .session-item.active { background: #da7756; color: white; }
+
+  /* Settings dropdown — right-aligned */
+  #settings-dropdown {
+    right: 0;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+    white-space: nowrap;
+    padding: 0.5rem;
+  }
+  #settings-dropdown.open { display: flex; flex-direction: row; }
+
+  .font-ctrl-btn {
+    background: #30363d;
+    color: #e6edf3;
+    border: 1px solid #484f58;
+    border-radius: 6px;
+    padding: 0.4rem 0.75rem;
+    font-size: 0.9rem;
+    font-family: -apple-system, sans-serif;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    min-height: 36px;
+  }
+  .font-ctrl-btn:active { background: #484f58; }
+
+  #font-size-display {
+    color: #e6edf3;
+    font-size: 0.9rem;
+    font-family: -apple-system, sans-serif;
+    min-width: 1.8rem;
+    text-align: center;
+  }
+
+  #terminal-container { flex: 1; overflow: hidden; }
+
+  .attention-dot {
+    display: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #f85149;
+    flex-shrink: 0;
+    animation: pulse-dot 1.5s ease-in-out infinite;
+  }
+  .attention-dot.visible { display: inline-block; }
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+
+  .session-item { display: flex; align-items: center; gap: 0.5rem; }
+  .session-item .item-name { flex: 1; }
+</style>
+</head>
+<body>
+
+<div id="top-bar">
+  <div class="bar-wrapper">
+    <button class="bar-btn" id="sessions-btn"><span class="btn-label">Sessions</span><span class="attention-dot" id="sessions-dot"></span><span class="btn-chevron">▾</span></button>
+    <div class="dropdown" id="sessions-dropdown"></div>
+  </div>
+  <div class="bar-wrapper">
+    <button class="bar-btn" id="settings-btn">⚙</button>
+    <div class="dropdown" id="settings-dropdown">
+      <button class="font-ctrl-btn" id="font-down">A−</button>
+      <span id="font-size-display"></span>
+      <button class="font-ctrl-btn" id="font-up">A+</button>
+    </div>
+  </div>
+</div>
+<div id="terminal-container"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/xterm@4.19.0/lib/xterm.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.5.0/lib/xterm-addon-fit.js"></script>
+<script>
+const params = new URLSearchParams(location.search);
+const serverPort = params.get("server_port") || "7778";
+const authToken = params.get("token") || "";
+const serverUrl = location.protocol + "//" + location.hostname + ":" + serverPort;
+const encoder = new TextEncoder();
+
+const defaultFontSize = window.innerWidth < 768 ? 22 : 16;
+let currentFontSize = parseInt(localStorage.getItem("claude-remote-fontSize")) || defaultFontSize;
+
+const term = new Terminal({
+  cursorBlink: true,
+  fontSize: currentFontSize,
+  theme: { background: "#0d1117" },
+});
+const fitAddon = new FitAddon.FitAddon();
+term.loadAddon(fitAddon);
+term.open(document.getElementById("terminal-container"));
+fitAddon.fit();
+
+// Dropdown management — only one open at a time
+const sessionsBtn = document.getElementById("sessions-btn");
+const sessionsDropdown = document.getElementById("sessions-dropdown");
+const settingsBtn = document.getElementById("settings-btn");
+const settingsDropdown = document.getElementById("settings-dropdown");
+
+function closeAllDropdowns() {
+  sessionsDropdown.classList.remove("open");
+  settingsDropdown.classList.remove("open");
+}
+
+sessionsBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const wasOpen = sessionsDropdown.classList.contains("open");
+  closeAllDropdowns();
+  if (!wasOpen) sessionsDropdown.classList.add("open");
+});
+
+settingsBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const wasOpen = settingsDropdown.classList.contains("open");
+  closeAllDropdowns();
+  if (!wasOpen) settingsDropdown.classList.add("open");
+});
+
+document.addEventListener("click", () => closeAllDropdowns());
+
+// Font size controls
+const fontSizeDisplay = document.getElementById("font-size-display");
+fontSizeDisplay.textContent = currentFontSize;
+
+function setFontSize(size) {
+  currentFontSize = Math.min(32, Math.max(12, size));
+  term.setOption("fontSize", currentFontSize);
+  fitAddon.fit();
+  sendResize();
+  fontSizeDisplay.textContent = currentFontSize;
+  localStorage.setItem("claude-remote-fontSize", currentFontSize);
+}
+
+document.getElementById("font-down").addEventListener("click", (e) => {
+  e.stopPropagation();
+  setFontSize(currentFontSize - 2);
+});
+document.getElementById("font-up").addEventListener("click", (e) => {
+  e.stopPropagation();
+  setFontSize(currentFontSize + 2);
+});
+
+// Notification alert — sound + vibration when Claude needs attention
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+let lastAlertTime = 0;
+
+function playAlert() {
+  const now = Date.now();
+  if (now - lastAlertTime < 10000) return; // debounce 10s
+  lastAlertTime = now;
+  // Two-tone chime
+  [520, 660].forEach((freq, i) => {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.frequency.value = freq;
+    gain.gain.value = 0.15;
+    osc.start(audioCtx.currentTime + i * 0.15);
+    osc.stop(audioCtx.currentTime + i * 0.15 + 0.12);
+  });
+  // Vibrate if supported
+  if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  // System notification (shows in notification bar)
+  if ("Notification" in window && Notification.permission === "granted") {
+    new Notification("Claude Remote", {
+      body: "Claude needs your attention",
+      tag: "claude-remote-alert",
+      renotify: true,
+    });
+  }
+}
+
+// Resume AudioContext + request notification permission on first interaction
+document.addEventListener("click", () => {
+  if (audioCtx.state === "suspended") audioCtx.resume();
+  if ("Notification" in window && Notification.permission === "default") {
+    Notification.requestPermission();
+  }
+}, { once: true });
+
+// WebSocket + terminal
+let ws = null;
+let activeSession = null;
+const pendingSessions = new Set();
+let activeSessionPending = false; // track pending for CURRENT session too
+let lastAckTime = 0; // suppress re-alert shortly after ACK
+
+function sendInput(data) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(encoder.encode("0" + data).buffer);
+}
+
+function sendResize() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(encoder.encode("1" + JSON.stringify({
+    columns: term.cols, rows: term.rows
+  })).buffer);
+}
+
+function updateSessionsUI() {
+  sessionsDropdown.querySelectorAll(".session-item").forEach(b =>
+    b.classList.toggle("active", b.dataset.session === activeSession)
+  );
+  sessionsBtn.querySelector(".btn-label").textContent = activeSession || "Sessions";
+}
+
+async function connectToSession(name) {
+  activeSession = name;
+  activeSessionPending = false;
+  pendingSessions.delete(name);
+  updateAttentionDots();
+  updateSessionsUI();
+  closeAllDropdowns();
+  document.title = "Claude Remote";
+
+  // Acknowledge on server
+  lastAckTime = Date.now();
+  fetch(serverUrl + "/api/ack?token=" + authToken, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: name }),
+  }).catch(() => {});
+
+  if (ws) { ws.close(); ws = null; }
+  term.reset();
+
+  let ttydToken = "";
+  try {
+    const resp = await fetch("/token");
+    const data = await resp.json();
+    ttydToken = data.token || "";
+  } catch (e) {
+    term.write("\x1b[31mCannot reach ttyd\x1b[0m\r\n");
+    return;
+  }
+
+  const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(wsProto + "//" + location.host + "/ws", ["tty"]);
+  ws.binaryType = "arraybuffer";
+
+  ws.onopen = () => {
+    ws.send(encoder.encode(JSON.stringify({
+      AuthToken: ttydToken,
+      columns: term.cols,
+      rows: term.rows,
+    })).buffer);
+    setTimeout(() => sendInput(name + "\n"), 300);
+  };
+
+  ws.onmessage = (event) => {
+    const data = new Uint8Array(event.data);
+    switch (data[0]) {
+      case 0x30: term.write(data.slice(1)); break;
+      case 0x31: break;
+      case 0x32: break;
+    }
+  };
+
+  ws.onclose = () => {
+    term.write("\r\n\x1b[33m[Disconnected — tap a session to reconnect]\x1b[0m\r\n");
+  };
+}
+
+term.onData(data => {
+  sendInput(data);
+  // Auto-ACK: if user types while active session is pending, clear attention state
+  if (activeSessionPending && activeSession) {
+    activeSessionPending = false;
+    document.title = "Claude Remote";
+    lastAckTime = Date.now();
+    fetch(serverUrl + "/api/ack?token=" + authToken, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: activeSession }),
+    }).catch(() => {});
+  }
+});
+
+function onResize() {
+  fitAddon.fit();
+  sendResize();
+}
+window.addEventListener("resize", onResize);
+new ResizeObserver(onResize).observe(document.getElementById("terminal-container"));
+
+async function loadSessions() {
+  try {
+    const heartbeatUrl = serverUrl + "/api/sessions?token=" + authToken + "&heartbeat=1" + (activeSession ? "&active=" + encodeURIComponent(activeSession) : "");
+    const resp = await fetch(heartbeatUrl);
+    const data = await resp.json();
+    const sessions = data.sessions || [];
+
+    // Detect newly pending sessions to trigger alert
+    const wasPending = new Set(pendingSessions);
+    pendingSessions.clear();
+    sessions.forEach(s => { if (s.pending) pendingSessions.add(s.name); });
+
+    // Check if active session became pending (Claude needs attention HERE)
+    const activeNowPending = pendingSessions.has(activeSession);
+    const recentlyAcked = (Date.now() - lastAckTime) < 10000;
+    if (activeNowPending && !activeSessionPending && !recentlyAcked) {
+      playAlert();
+      document.title = "* Claude Remote";
+    } else if (!activeNowPending && activeSessionPending) {
+      // Pending cleared (server auto-cleared or external ACK) — reset title
+      document.title = "Claude Remote";
+    }
+    activeSessionPending = activeNowPending;
+
+    // Alert for OTHER sessions that just became pending
+    if (!recentlyAcked) {
+      for (const name of pendingSessions) {
+        if (name !== activeSession && !wasPending.has(name)) {
+          playAlert();
+          break;
+        }
+      }
+    }
+
+    // Don't show dot for the active session (you can already see it)
+    pendingSessions.delete(activeSession);
+    updateAttentionDots();
+    return sessions.map(s => s.name);
+  } catch (e) {
+    return [];
+  }
+}
+
+function updateAttentionDots() {
+  const dot = document.getElementById("sessions-dot");
+  dot.classList.toggle("visible", pendingSessions.size > 0);
+}
+
+function renderSessionItems(sessions) {
+  sessionsDropdown.innerHTML = "";
+  if (sessions.length === 0) {
+    const empty = document.createElement("span");
+    empty.style.cssText = "color:#8b949e;font-size:0.85rem;padding:0.5rem 0.75rem;font-family:-apple-system,sans-serif;";
+    empty.textContent = "No active sessions";
+    sessionsDropdown.appendChild(empty);
+    return;
+  }
+  sessions.forEach(name => {
+    const item = document.createElement("button");
+    item.className = "session-item";
+    if (name === activeSession) item.classList.add("active");
+    item.dataset.session = name;
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "item-name";
+    nameSpan.textContent = name;
+    item.appendChild(nameSpan);
+
+    if (pendingSessions.has(name) && name !== activeSession) {
+      const dot = document.createElement("span");
+      dot.className = "attention-dot visible";
+      item.appendChild(dot);
+    }
+
+    item.addEventListener("click", (e) => {
+      e.stopPropagation();
+      connectToSession(name);
+    });
+    sessionsDropdown.appendChild(item);
+  });
+}
+
+async function init() {
+  const sessions = await loadSessions();
+  renderSessionItems(sessions);
+
+  if (sessions.length === 0) {
+    sessionsBtn.querySelector(".btn-label").textContent = "No sessions";
+    return;
+  }
+
+  // Check for ?session= query param (from notification click)
+  const targetSession = params.get("session");
+  if (targetSession && sessions.includes(targetSession)) {
+    connectToSession(targetSession);
+  } else {
+    connectToSession(sessions[0]);
+  }
+
+  setInterval(async () => {
+    const current = await loadSessions();
+    renderSessionItems(current);
+  }, 5000);
+}
+
+init();
+</script>
+</body>
+</html>

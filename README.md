@@ -1,76 +1,98 @@
-# ntfy-mcp
+# claude-remote
 
-Approve Claude Code permission requests from your phone.
+Control Claude Code from your phone.
 
-When Claude Code needs permission to run a command, edit a file, etc., you get a push notification with **Allow** and **Deny** buttons — so Claude can keep working while you're away from your desk.
-
-Built on [ntfy.sh](https://ntfy.sh), a free open-source push notification service.
+Get push notifications when Claude needs you, then tap to open a full terminal on your phone — approve permissions, answer questions, or keep working from anywhere.
 
 ## How it works
 
 ```
-Permission dialog appears in Claude Code
-       │
-       ▼
-PermissionRequest hook fires
-       │
-       ▼
-Sends notification to phone ──► ntfy.sh ──push──► Phone
-  (tool name, command, etc.)                        │
-       │                                            │ tap [Allow] or [Deny]
-       │   ┌────────────────────────────────────────┘
-       │   ▼
-Hook polls for reply ◄── Phone POSTs "allow" or "deny"
-       │
-       ▼
-Returns decision to Claude Code
+Computer:                                  Phone:
+┌──────────────────┐                      ┌────────────────────┐
+│ tmux session     │                      │ Browser            │
+│  └── claude      │◄── PTY ──► ttyd ──WebSocket──► xterm.js  │
+│                  │                      │ (full terminal)    │
+└──────────────────┘                      └────────────────────┘
+         │
+    Claude Code hooks ──POST──► Server ──ntfy──► Phone notification
+                                  │              "Claude needs you"
+                                  └── serves landing page + QR code
 ```
 
-### What the notification looks like
+1. **ttyd** shares your tmux session as a web terminal on your phone
+2. **Claude Code hooks** detect when Claude needs attention
+3. **Server** tracks session state, sends notifications via [ntfy](https://ntfy.sh)
+4. If the terminal page is open on your phone, you get vibration + sound instead of a push notification
 
-```
-┌──────────────────────────────────────┐
-│ ⚠ Permission: Bash                  │
-│                                      │
-│ Run command:                         │
-│ npm install && npm run build         │
-│                                      │
-│ [Allow]              [Deny]          │
-└──────────────────────────────────────┘
-```
+## Prerequisites
 
-## Components
-
-| Component | Description |
-|---|---|
-| **PermissionRequest hook** | Sends permission prompts to your phone with Allow/Deny buttons. Waits for your response and relays it back to Claude Code. |
-| **Notification hook** | One-way alerts for other events (Claude is idle, waiting for input). |
-| **MCP server** *(optional)* | Tools Claude can use to proactively send you messages or ask questions (`notify()`, `ask()`). |
+- macOS or Linux
+- [Docker](https://docs.docker.com/get-docker/)
+- [tmux](https://github.com/tmux/tmux) (`brew install tmux` / `apt install tmux`)
+- [ttyd](https://github.com/tsl0922/ttyd) (`brew install ttyd` / `apt install ttyd`)
+- Python 3 (for hooks — stdlib only, no pip packages needed on host)
+- [ntfy app](https://ntfy.sh) on your phone (Android/iOS)
 
 ## Setup
 
-### Prerequisites
-
-- Docker
-- Python 3 (system Python is fine — hooks use only stdlib)
-- [ntfy app](https://ntfy.sh) on your phone ([iOS](https://apps.apple.com/app/ntfy/id1625396347) / [Android](https://play.google.com/store/apps/details?id=io.heckel.ntfy))
-
-### Install
-
 ```bash
-git clone https://github.com/JanJetze/ntfy-mcp.git
-cd ntfy-mcp
+git clone https://github.com/JanJetze/claude-remote.git
+cd claude-remote
 ./setup.sh
 ```
 
 The setup script will:
-1. Build the Docker image for the MCP server
-2. Generate a config with random topic names at `~/.config/ntfy-mcp/config.json`
-3. Print step-by-step instructions for the remaining setup
+1. Check that tmux, ttyd, and Docker are installed
+2. Build the Docker image
+3. Generate auth tokens, TLS certificate, and VAPID keys
+4. Create config at `~/.config/claude-remote/config.json`
+5. Tell you what Claude Code hooks to add (if not already configured)
 
-### Configure Claude Code
+Follow the printed instructions, then re-run `./setup.sh` to verify and install.
 
-Add the hooks to `~/.claude/settings.json`:
+## Daily use
+
+```bash
+cd myproject
+claude_remote
+```
+
+This starts the server + ntfy via Docker, opens Claude Code in a tmux session, and starts ttyd.
+
+### Connect your phone
+
+1. Open the landing page URL printed by `claude_remote` (or scan the QR code)
+2. Tap **"Subscribe in ntfy app"** to get push notifications
+3. Tap **"Open Terminal"** to access the full terminal
+
+### Workflow
+
+1. Start working with Claude, then walk away
+2. Phone buzzes via ntfy: *"Permission: Bash — npm test"*
+3. Tap the notification — terminal opens in your browser
+4. Approve the permission, type a response, or just check progress
+5. Continue from phone or go back to desk
+
+## Hooks
+
+claude-remote uses three [Claude Code hooks](https://docs.anthropic.com/en/docs/claude-code/hooks) to detect when Claude needs your attention. The hooks are added to `~/.claude/settings.json` and fire for all Claude Code sessions, but only send notifications for sessions started via `claude_remote`.
+
+### Which hooks and why
+
+| Hook | Matcher | What it catches | Timing |
+|---|---|---|---|
+| `Stop` | `""` (all) | Claude finished responding and is waiting for input: questions, choices, plan approval, task completion | Immediate |
+| `PermissionRequest` | `""` (all) | Claude needs permission to run a tool (Bash, Edit, etc.) | Immediate |
+| `Notification` | `idle_prompt` | Claude has been idle for 60 seconds waiting for input | After 60s |
+
+**Why all three?**
+- `Stop` gives you an immediate notification whenever Claude stops and waits — this is the primary hook
+- `PermissionRequest` provides a more specific notification with the tool name and command (e.g., *"Permission: Bash — npm test"*)
+- `Notification` with `idle_prompt` acts as a backup reminder if you missed the initial notification
+
+### Required settings
+
+`setup.sh` will print the exact JSON to add. Here's the structure:
 
 ```json
 {
@@ -81,19 +103,31 @@ Add the hooks to `~/.claude/settings.json`:
         "hooks": [
           {
             "type": "command",
-            "command": "python3 /path/to/ntfy-mcp/hooks/permission_handler.py",
-            "timeout": 310
+            "command": "python3 /path/to/claude-remote/hooks/permission.py",
+            "async": true
           }
         ]
       }
     ],
     "Notification": [
       {
-        "matcher": "idle_prompt|elicitation_dialog",
+        "matcher": "idle_prompt",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 /path/to/ntfy-mcp/hooks/notify.py",
+            "command": "python3 /path/to/claude-remote/hooks/notification.py",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /path/to/claude-remote/hooks/stop.py",
             "async": true
           }
         ]
@@ -103,56 +137,54 @@ Add the hooks to `~/.claude/settings.json`:
 }
 ```
 
-Replace `/path/to/ntfy-mcp` with the actual path where you cloned the repo.
+### How hooks are scoped
 
-### Subscribe on your phone
+The hooks live in `~/.claude/settings.json` (global), so they run for **every** Claude Code session on your machine. However, they only send notifications for claude-remote sessions:
 
-Open the ntfy app and subscribe to the two topics printed by `setup.sh`. These are randomly generated and stored in `~/.config/ntfy-mcp/config.json`.
-
-### Optional: MCP server
-
-If you want Claude to proactively send you notifications or ask questions:
-
-```bash
-claude mcp add ntfy-mcp -- docker run --rm -i -v ~/.config/ntfy-mcp:/root/.config/ntfy-mcp:ro ntfy-mcp
-```
-
-This gives Claude access to:
-- `notify(message)` — send a push notification
-- `ask(question, options?)` — ask a question and wait for your reply
-- `get_config()` — show current config
-- `set_enabled(enabled)` — toggle notifications on/off
-
-### Restart Claude Code
-
-Hooks are captured at startup, so restart Claude Code after configuring.
+- `bin/claude_remote` launches Claude with the `CLAUDE_REMOTE=1` environment variable
+- Each hook checks for this variable and exits immediately if it's not set
+- Regular `claude` sessions are never affected
 
 ## Configuration
 
-Stored at `~/.config/ntfy-mcp/config.json`:
+Generated at `~/.config/claude-remote/config.json`:
 
 ```json
 {
-  "server": "https://ntfy.sh",
-  "topic": "claude-<random>",
-  "reply_topic": "claude-<random>",
-  "enabled": true
+  "server_port": 7778,
+  "ttyd_port": 7779,
+  "ntfy_port": 2586,
+  "auth_token": "<generated>",
+  "host": "0.0.0.0",
+  "tls_cert": "tls/cert.pem",
+  "tls_key": "tls/key.pem",
+  "vapid_public_key": "<generated>",
+  "vapid_private_key": "<generated>"
 }
 ```
 
-- **`enabled`** — master toggle. Set to `false` to disable everything without removing hooks.
-- **Environment overrides** — `NTFY_SERVER`, `NTFY_TOPIC`, `NTFY_REPLY_TOPIC` override config file values.
+## Components
 
-## How it handles timeouts
-
-If you don't respond to a permission request within 5 minutes, the hook exits silently and Claude Code falls through to the normal terminal prompt. So if you happen to be at your desk, you can just approve there instead.
+| Component | Description |
+|---|---|
+| `bin/claude_remote` | Entry point: starts Docker services, ttyd, and Claude in tmux |
+| `src/claude_remote/` | Python server: landing page, session tracking, ntfy notifications |
+| `hooks/` | Claude Code hooks that notify the server (permission, stop, idle) |
+| `docker-compose.yml` | Runs the server + ntfy containers |
 
 ## Security
 
-- Topic names are randomly generated — the name is effectively the password
-- Config file is set to `600` (user-only read/write)
-- For extra security, self-host ntfy or use ntfy.sh with access tokens
-- Hook scripts use only Python stdlib (no dependencies)
+- Everything runs on your local network — no external services except ntfy push delivery
+- Auth token required for all API endpoints
+- Self-signed TLS certificate generated automatically
+- For access outside your LAN, use [Tailscale](https://tailscale.com) or similar VPN
+
+## Enable / Disable
+
+- **Pause notifications:** Toggle on the landing page — server stays running, no push alerts
+- **Stop everything:** `docker compose down` in the repo directory
+- **Remove hooks:** Delete hook entries from `~/.claude/settings.json`
+- **Uninstall:** Remove `~/.local/bin/claude_remote`, `~/.config/claude-remote/`, and the hook entries
 
 ## License
 

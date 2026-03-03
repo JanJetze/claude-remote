@@ -1,0 +1,115 @@
+#!/bin/bash
+# Start Claude Code in a shared tmux session named after the current directory.
+# Starts the web server via Docker and ttyd natively on the host.
+# Usage: cd myproject && claude_remote
+
+set -euo pipefail
+
+SCRIPT_PATH="$(readlink -f "$0" 2>/dev/null || python3 -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$0")"
+REPO_DIR="$(dirname "$(dirname "$SCRIPT_PATH")")"
+
+export HOST_UID="$(id -u)"
+export LAN_IP="${LAN_IP:-$(python3 -c "
+import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.connect(('8.8.8.8', 80)); print(s.getsockname()[0]); s.close()
+" 2>/dev/null || echo "localhost")}"
+
+CONFIG_DIR="$HOME/.config/claude-remote"
+CONFIG_FILE="$CONFIG_DIR/config.json"
+[ -f "$CONFIG_FILE" ] || { echo "Config not found. Run ./setup.sh first."; exit 1; }
+
+TTYD_PORT=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('ttyd_port', 7779))")
+SERVER_PORT=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('server_port', 7778))")
+AUTH_TOKEN=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('auth_token', ''))")
+TLS_CERT=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('tls_cert') or '')")
+TLS_KEY=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('tls_key') or '')")
+
+command -v ttyd &>/dev/null || { echo "ttyd required: brew install ttyd"; exit 1; }
+
+SESSION="$(basename "$PWD")"
+SESSIONS_FILE="$CONFIG_DIR/active_sessions"
+
+# Register this session (append, avoiding duplicates)
+grep -qxF "$SESSION" "$SESSIONS_FILE" 2>/dev/null || echo "$SESSION" >> "$SESSIONS_FILE"
+
+# Cleanup: remove THIS session from the list, kill ttyd only if we started it
+TTYD_PID=""
+cleanup() {
+    # Remove this session from the active list
+    if [ -f "$SESSIONS_FILE" ]; then
+        grep -vxF "$SESSION" "$SESSIONS_FILE" > "$SESSIONS_FILE.tmp" 2>/dev/null || true
+        mv "$SESSIONS_FILE.tmp" "$SESSIONS_FILE"
+    fi
+    # Kill ttyd only if we started it
+    if [ -n "$TTYD_PID" ]; then
+        kill "$TTYD_PID" 2>/dev/null || true
+        wait "$TTYD_PID" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
+
+# Start web server via Docker (remove orphaned containers from old config)
+docker compose -f "$REPO_DIR/docker-compose.yml" up -d --remove-orphans > "$CONFIG_DIR/docker.log" 2>&1
+
+# Create tmux session with Claude if it doesn't already exist
+if ! tmux has-session -t "$SESSION" 2>/dev/null; then
+    tmux new-session -d -s "$SESSION" "CLAUDE_REMOTE=1 exec claude"
+fi
+
+# Resolve TLS paths (relative to CONFIG_DIR)
+TTYD_TLS_FLAGS=""
+if [ -n "$TLS_CERT" ] && [ -n "$TLS_KEY" ]; then
+    # Resolve relative paths against CONFIG_DIR
+    case "$TLS_CERT" in
+        /*) RESOLVED_CERT="$TLS_CERT" ;;
+        *)  RESOLVED_CERT="$CONFIG_DIR/$TLS_CERT" ;;
+    esac
+    case "$TLS_KEY" in
+        /*) RESOLVED_KEY="$TLS_KEY" ;;
+        *)  RESOLVED_KEY="$CONFIG_DIR/$TLS_KEY" ;;
+    esac
+    if [ -f "$RESOLVED_CERT" ] && [ -f "$RESOLVED_KEY" ]; then
+        TTYD_TLS_FLAGS="-S -C $RESOLVED_CERT -K $RESOLVED_KEY"
+    fi
+fi
+
+# Start ttyd only if nothing is already listening on the port.
+# The bash script reads a session name from stdin (sent by terminal.html)
+# and attaches to that tmux session. Falls back to an interactive chooser
+# for direct ttyd access.
+if ! lsof -i :"$TTYD_PORT" -sTCP:LISTEN &>/dev/null; then
+    TTYD_INDEX="$REPO_DIR/src/claude_remote/static/ttyd-custom.html"
+    ttyd -W -p "$TTYD_PORT" $TTYD_TLS_FLAGS --index "$TTYD_INDEX" bash -c '
+stty -echo
+if read -t 1 session 2>/dev/null && [ -n "$session" ]; then
+    exec tmux attach -t "$session"
+fi
+stty echo
+sessions=$(tmux list-sessions -F "#{session_name}" 2>/dev/null)
+if [ -z "$sessions" ]; then
+    echo "No active sessions. Start claude_remote first."
+    sleep 5
+    exit 1
+fi
+count=$(echo "$sessions" | grep -c .)
+if [ "$count" -eq 1 ]; then
+    exec tmux attach -t "$(echo "$sessions" | head -1)"
+fi
+echo ""
+echo "Sessions:"
+echo "$sessions" | awk "{printf \"  %d) %s\n\", NR, \$0}"
+echo ""
+read -p "Pick [1]: " choice
+choice=${choice:-1}
+session=$(echo "$sessions" | sed -n "${choice}p")
+[ -n "$session" ] && exec tmux attach -t "$session"
+' > "$CONFIG_DIR/ttyd.log" 2>&1 &
+    TTYD_PID=$!
+fi
+
+SCHEME="http"
+[ -n "$TTYD_TLS_FLAGS" ] && SCHEME="https"
+printf "Landing: %s://%s:%s?token=%s\n" "$SCHEME" "$LAN_IP" "$SERVER_PORT" "$AUTH_TOKEN"
+
+# Attach to the tmux session (blocks until detach or exit)
+tmux attach -t "$SESSION"

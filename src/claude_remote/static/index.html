@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Remote</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --surface: #161b22;
+    --border: #30363d;
+    --text: #e6edf3;
+    --text-muted: #8b949e;
+    --accent: #da7756;
+    --accent-hover: #e8956e;
+    --green: #3fb950;
+    --red: #f85149;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 2rem 1rem;
+  }
+  h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
+  .subtitle { color: var(--text-muted); font-size: 0.9rem; margin-bottom: 2rem; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 1.5rem;
+    width: 100%;
+    max-width: 400px;
+    margin-bottom: 1rem;
+  }
+  .card h2 { font-size: 1rem; margin-bottom: 1rem; color: var(--text-muted); }
+  #qr-container { display: flex; justify-content: center; margin-bottom: 1rem; }
+  #qr-container svg { width: 200px; height: 200px; }
+  .url-display {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0.5rem 0.75rem;
+    font-family: monospace;
+    font-size: 0.85rem;
+    word-break: break-all;
+    color: var(--accent);
+    text-align: center;
+  }
+  button {
+    background: var(--accent);
+    color: white;
+    border: none;
+    border-radius: 6px;
+    padding: 0.6rem 1.2rem;
+    font-size: 0.9rem;
+    cursor: pointer;
+    width: 100%;
+    transition: background 0.15s;
+  }
+  button:hover { background: var(--accent-hover); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  a.btn-terminal {
+    display: block;
+    background: var(--accent);
+    color: white;
+    border: none;
+    border-radius: 6px;
+    padding: 0.9rem 1.2rem;
+    font-size: 1.1rem;
+    font-weight: 600;
+    cursor: pointer;
+    width: 100%;
+    text-align: center;
+    text-decoration: none;
+    transition: background 0.15s;
+    margin-bottom: 1rem;
+  }
+  a.btn-terminal:hover { background: var(--accent-hover); }
+  button.secondary {
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+  button.secondary:hover { background: var(--border); }
+  .status-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.5rem 0;
+  }
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+    margin-right: 0.5rem;
+  }
+  .status-dot.green { background: var(--green); }
+  .status-dot.red { background: var(--red); }
+  .status-dot.yellow { background: #d29922; }
+  .session-list { list-style: none; }
+  .session-list li {
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.9rem;
+  }
+  .session-list li:last-child { border-bottom: none; }
+  .badge {
+    font-size: 0.75rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: 10px;
+    background: var(--border);
+    color: var(--text-muted);
+  }
+  .badge.attached { background: var(--green); color: var(--bg); }
+  .toggle-wrapper {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .toggle {
+    position: relative;
+    width: 44px;
+    height: 24px;
+    cursor: pointer;
+  }
+  .toggle input { display: none; }
+  .toggle .slider {
+    position: absolute;
+    inset: 0;
+    background: var(--border);
+    border-radius: 12px;
+    transition: background 0.2s;
+  }
+  .toggle .slider::before {
+    content: "";
+    position: absolute;
+    width: 18px;
+    height: 18px;
+    left: 3px;
+    bottom: 3px;
+    background: white;
+    border-radius: 50%;
+    transition: transform 0.2s;
+  }
+  .toggle input:checked + .slider { background: var(--green); }
+  .toggle input:checked + .slider::before { transform: translateX(20px); }
+  #push-status { font-size: 0.85rem; color: var(--text-muted); margin-top: 0.5rem; }
+  .spacer { height: 0.5rem; }
+</style>
+</head>
+<body>
+
+<h1>Claude Remote</h1>
+<p class="subtitle">Control Claude Code from your phone</p>
+
+<!-- Sessions + Terminal -->
+<div class="card">
+  <h2>Sessions</h2>
+  <ul class="session-list" id="sessions">
+    <li style="color:var(--text-muted)">Loading...</li>
+  </ul>
+  <div class="spacer"></div>
+  <a class="btn-terminal" id="terminal-link" href="#">Open Terminal</a>
+  <p style="color:var(--text-muted);font-size:0.8rem;text-align:center;margin-top:0.5rem">
+    If multiple sessions are active, you'll pick one in the terminal.<br>
+    Refresh the terminal page to switch.
+  </p>
+</div>
+
+<!-- QR Code -->
+<div class="card">
+  <h2>Share</h2>
+  <div id="qr-container"><p style="color:var(--text-muted)">Loading...</p></div>
+  <div class="url-display" id="ttyd-url" style="margin-top:1rem">-</div>
+</div>
+
+<!-- Notifications -->
+<div class="card">
+  <h2>Notifications</h2>
+  <a class="btn-terminal" id="ntfy-subscribe" href="#" style="background:#30363d;margin-bottom:0.75rem">Subscribe in ntfy app</a>
+  <p id="ntfy-hint" style="color:var(--text-muted);font-size:0.8rem;text-align:center;margin-bottom:1rem">
+    Opens the ntfy app to subscribe. Tap the notification to jump to the terminal.
+  </p>
+  <div class="toggle-wrapper">
+    <span>Notifications active</span>
+    <label class="toggle">
+      <input type="checkbox" id="pause-toggle" checked onchange="togglePause()">
+      <span class="slider"></span>
+    </label>
+  </div>
+</div>
+
+<script>
+const TOKEN = new URLSearchParams(location.search).get("token") || "";
+let config = {};
+
+async function init() {
+  try {
+    const resp = await fetch("/api/config");
+    config = await resp.json();
+
+    // Use the hostname the browser actually connected to (avoids Docker internal IP issues)
+    const host = location.hostname;
+    const scheme = location.protocol.replace(":", "");
+    const ttydPort = config.ttyd_port || 7779;
+    const serverPort = config.server_port || 7778;
+    const ttydUrl = scheme + "://" + host + ":" + ttydPort;
+
+    document.getElementById("ttyd-url").textContent = ttydUrl;
+    document.getElementById("terminal-link").href = ttydUrl
+      + "?server_port=" + serverPort + "&token=" + TOKEN;
+
+    // QR code encodes the landing page URL
+    const landingUrl = location.origin + location.search;
+    generateQR(landingUrl);
+
+    // ntfy subscribe deep link
+    const ntfyPort = config.ntfy_port || 2586;
+    const ntfyTopic = config.ntfy_topic || "claude-remote";
+    const ntfyHost = host + ":" + ntfyPort;
+    document.getElementById("ntfy-subscribe").href =
+      "ntfy://" + ntfyHost + "/" + ntfyTopic + "?secure=false";
+    document.getElementById("ntfy-hint").innerHTML =
+      'Install <a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy" style="color:var(--accent)">ntfy</a> first. ' +
+      'Topic: <strong>' + ntfyTopic + '</strong> on <strong>' + ntfyHost + '</strong>';
+  } catch (e) {
+    document.getElementById("qr-container").innerHTML = '<p style="color:var(--red)">Server error</p>';
+  }
+
+  if (TOKEN) {
+    loadSessions();
+    loadStatus();
+  }
+
+}
+
+function generateQR(url) {
+  // Use a simple QR code via the server-side SVG endpoint, or generate client-side
+  // For simplicity, fetch from server
+  const container = document.getElementById("qr-container");
+  fetch("/api/qr?url=" + encodeURIComponent(url))
+    .then(r => r.text())
+    .then(svg => { container.innerHTML = svg; })
+    .catch(() => {
+      container.innerHTML = `<p style="color:var(--text-muted)">Scan manually: ${url}</p>`;
+    });
+}
+
+async function loadSessions() {
+  try {
+    const resp = await fetch("/api/sessions?token=" + TOKEN);
+    const data = await resp.json();
+    const ul = document.getElementById("sessions");
+    if (!data.sessions || data.sessions.length === 0) {
+      ul.innerHTML = '<li style="color:var(--text-muted)">No active sessions</li>';
+      return;
+    }
+    ul.innerHTML = data.sessions.map(s => `
+      <li>
+        <span>${s.name}</span>
+        <span class="badge ${s.attached ? 'attached' : ''}">${s.attached ? 'attached' : 'detached'}</span>
+      </li>
+    `).join("");
+  } catch (e) {
+    document.getElementById("sessions").innerHTML = '<li style="color:var(--text-muted)">Auth required</li>';
+  }
+}
+
+async function loadStatus() {
+  try {
+    const resp = await fetch("/api/status?token=" + TOKEN);
+    const data = await resp.json();
+    const toggle = document.getElementById("pause-toggle");
+    toggle.checked = !data.paused;
+  } catch (e) {}
+}
+
+async function togglePause() {
+  const toggle = document.getElementById("pause-toggle");
+  try {
+    await fetch("/api/status?token=" + TOKEN, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({paused: !toggle.checked}),
+    });
+  } catch (e) {
+    toggle.checked = !toggle.checked;
+  }
+}
+
+init();
+// Refresh sessions every 30s
+setInterval(() => { if (TOKEN) loadSessions(); }, 30000);
+</script>
+
+</body>
+</html>
