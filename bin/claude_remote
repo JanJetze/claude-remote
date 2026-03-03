@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Start Claude Code in a shared tmux session named after the current directory.
 # Starts the web server via Docker and ttyd natively on the host.
 # Usage: cd myproject && claude_remote
@@ -18,11 +18,15 @@ CONFIG_DIR="$HOME/.config/claude-remote"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 [ -f "$CONFIG_FILE" ] || { echo "Config not found. Run ./setup.sh first."; exit 1; }
 
-TTYD_PORT=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('ttyd_port', 7779))")
-SERVER_PORT=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('server_port', 7778))")
-AUTH_TOKEN=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('auth_token', ''))")
-TLS_CERT=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('tls_cert') or '')")
-TLS_KEY=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE')).get('tls_key') or '')")
+eval "$(python3 -c "
+import json
+c = json.load(open('$CONFIG_FILE'))
+print(f'TTYD_PORT={c.get(\"ttyd_port\", 7779)}')
+print(f'SERVER_PORT={c.get(\"server_port\", 7778)}')
+print(f'AUTH_TOKEN={c.get(\"auth_token\", \"\")}')
+print(f'TLS_CERT={c.get(\"tls_cert\") or \"\"}')
+print(f'TLS_KEY={c.get(\"tls_key\") or \"\"}')
+")"
 
 command -v ttyd &>/dev/null || { echo "ttyd required: brew install ttyd"; exit 1; }
 

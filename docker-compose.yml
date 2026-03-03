@@ -6,7 +6,7 @@ services:
     ports:
       - "${SERVER_PORT:-7778}:7778"
     volumes:
-      - ~/.config/claude-remote:/root/.config/claude-remote:ro
+      - ~/.config/claude-remote:/home/appuser/.config/claude-remote:ro
     environment:
       - LAN_IP=${LAN_IP:-}
     restart: unless-stopped
